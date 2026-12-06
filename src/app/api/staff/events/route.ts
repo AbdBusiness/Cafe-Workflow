@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
 import { createTenantSseResponse } from '@/lib/sse';
-import { fetchActiveStaffOrders } from '@/lib/orders';
+import { fetchActiveStaffOrders, fetchTableOccupancy } from '@/lib/orders';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -16,8 +16,11 @@ export async function GET(req: Request) {
     tenantId: session.tenantId,
     signal: req.signal,
     onEventData: async () => {
-      const orders = await fetchActiveStaffOrders(session.tenantId);
-      return { orders };
+      const [orders, tables] = await Promise.all([
+        fetchActiveStaffOrders(session.tenantId),
+        fetchTableOccupancy(session.tenantId),
+      ]);
+      return { orders, tables };
     },
   });
 }

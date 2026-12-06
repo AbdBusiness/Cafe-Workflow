@@ -3,6 +3,8 @@ import { query } from '@/lib/db';
 import { getSession } from '@/lib/auth';
 import { generateTableToken } from '@/lib/crypto';
 
+const STANDARD_MAX_TABLES = 6;
+
 export async function POST(req: Request) {
   const session = await getSession('owner');
   if (!session) {
@@ -13,6 +15,28 @@ export async function POST(req: Request) {
   const tableLabel = (body.tableLabel || '').trim().slice(0, 32);
   if (!tableLabel) {
     return NextResponse.json({ error: 'Table label is required' }, { status: 400 });
+  }
+
+  const [tenantRows, countRows] = await Promise.all([
+    query<{ plan_tier: 'standard' | 'premium' }>(
+      'SELECT plan_tier FROM tenants WHERE id = $1',
+      [session.tenantId]
+    ),
+    query<{ total: string }>(
+      'SELECT COUNT(*)::text AS total FROM cafe_tables WHERE tenant_id = $1 AND is_active = TRUE',
+      [session.tenantId]
+    ),
+  ]);
+
+  const planTier = tenantRows[0]?.plan_tier ?? 'premium';
+  const activeCount = Number(countRows[0]?.total ?? 0);
+  if (planTier === 'standard' && activeCount >= STANDARD_MAX_TABLES) {
+    return NextResponse.json(
+      {
+        error: `Standard plan allows up to ${STANDARD_MAX_TABLES} active table QRs. Switch to Premium for unlimited tables.`,
+      },
+      { status: 403 }
+    );
   }
 
   try {

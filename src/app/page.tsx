@@ -206,12 +206,19 @@ export default async function HomePage() {
               <span>Expand</span>
             </summary>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
               <Link
-                href="/staff"
+                href="/kitchen"
                 className="flex min-h-[46px] items-center justify-between rounded-xl bg-[#141210] px-4 text-sm font-semibold text-[#FAF7F2]"
               >
-                <span>Kitchen Pass Display (/staff)</span>
+                <span>Kitchen Pass (/kitchen)</span>
+                <span>&rarr;</span>
+              </Link>
+              <Link
+                href="/staff"
+                className="flex min-h-[46px] items-center justify-between rounded-xl border border-[#1C1917] bg-[#FAF7F2] px-4 text-sm font-semibold text-[#1C1917]"
+              >
+                <span>Floor Staff Desk (/staff)</span>
                 <span>&rarr;</span>
               </Link>
               <Link

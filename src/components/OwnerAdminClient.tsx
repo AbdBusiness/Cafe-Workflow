@@ -5,45 +5,98 @@ import Link from 'next/link';
 import QRCode from 'qrcode';
 import {
   Camera,
+  CheckCircle2,
+  CreditCard,
   Download,
   ExternalLink,
+  Lock,
   LogOut,
+  MessageSquare,
   Plus,
   Printer,
   RefreshCw,
   Search,
+  Send,
+  Star,
   Upload,
+  Users,
 } from 'lucide-react';
 import { formatRupees } from '@/lib/pricing';
 import { getDishImage } from '@/lib/dishImages';
 import { compressImageToDataUrl } from '@/lib/imageUpload';
-import type { MenuItemRow, TableRow, TenantProfile } from '@/lib/tenant';
+import type { MenuItemRow, PlanTier, TableRow, TenantProfile, ThemePreset } from '@/lib/tenant';
+import type { OrderPaymentMode, OrderPaymentStatus, TableOccupancyRow } from '@/lib/orders';
 
-type TimeRange = 'today' | '7w' | 'mtd' | 'qtd' | 'ytd';
-type PaymentFilter = 'all' | 'upi_qr' | 'pay_at_counter';
+type TimeRange = 'today' | '7d' | 'mtd' | 'qtd' | 'ytd';
+type PaymentFilter = 'all' | 'upi_qr' | 'cash' | 'credit_card';
 
 interface OrderLedgerRow {
   id: string;
+  table_session_id: string | null;
   order_number: number;
   table_label: string;
+  guest_name: string;
+  guest_phone: string;
   subtotal_paise: number;
-  payment_mode: string;
-  payment_status: string;
+  payment_mode: OrderPaymentMode;
+  payment_status: OrderPaymentStatus;
+  card_last4: string;
   order_status: string;
   created_at: string;
   items_json: Array<{ name: string; quantity: number }>;
+}
+
+interface CrmCustomerRow {
+  id: string;
+  name: string;
+  phone: string;
+  visit_count: number;
+  total_spend_paise: number;
+  custom_fields: Record<string, string>;
+  attachments: Array<{ name: string; url: string }>;
+  consent_cafe_offers: boolean;
+  consent_withdrawn_at?: string | null;
+  last_visited_at: string;
+}
+
+interface CrmCampaignRow {
+  id: string;
+  title: string;
+  template_name: string;
+  offer_message: string;
+  attachment_url: string;
+  sent_count: number;
+  failed_count: number;
+  created_at: string;
+}
+
+interface TenantIntegrationRow {
+  provider: 'meta_cloud_api' | 'google_business';
+  external_account_id: string;
+  external_label: string;
+  meta: Record<string, unknown>;
+  is_active: boolean;
+  updated_at: string;
 }
 
 interface OverviewData {
   tenant: TenantProfile;
   menu: MenuItemRow[];
   tables: TableRow[];
+  tableOccupancy: TableOccupancyRow[];
   staffPins: Array<{ id: string; label: string; is_active: boolean }>;
   recentOrders: OrderLedgerRow[];
+  crmStats: {
+    totalCustomers: number;
+    optedInCafe: number;
+  };
+  integrations: TenantIntegrationRow[];
   summary: {
     totalOrders: number;
     totalPaise: number;
     upiPaise: number;
+    cashPaise: number;
+    cardPaise: number;
     counterPaise: number;
   };
 }
@@ -117,7 +170,7 @@ export function OwnerAdminClient({
   const [email, setEmail] = useState('owner@mykonoscafe.local');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'ledger' | 'menu' | 'qrs' | 'profile' | 'billing'>('ledger');
+  const [activeTab, setActiveTab] = useState<'ledger' | 'menu' | 'qrs' | 'crm' | 'profile' | 'billing'>('ledger');
   const [timeRange, setTimeRange] = useState<TimeRange>('today');
   const [payFilter, setPayFilter] = useState<PaymentFilter>('all');
   const [data, setData] = useState<OverviewData | null>(null);
@@ -128,6 +181,23 @@ export function OwnerAdminClient({
   const [ledgerVisit, setLedgerVisit] = useState(1);
   const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null);
   const overviewReqRef = useRef(0);
+
+  // CRM, WhatsApp & GMB state (Premium)
+  const [crmCustomers, setCrmCustomers] = useState<CrmCustomerRow[]>([]);
+  const [crmCampaigns, setCrmCampaigns] = useState<CrmCampaignRow[]>([]);
+  const [newCustomerName, setNewCustomerName] = useState('');
+  const [newCustomerPhone, setNewCustomerPhone] = useState('');
+  const [newCustomerConsent, setNewCustomerConsent] = useState(true);
+  const [newCustomerFieldVal, setNewCustomerFieldVal] = useState<Record<string, string>>({});
+  const [newCustomFieldName, setNewCustomFieldName] = useState('');
+  const [waPhoneId, setWaPhoneId] = useState('');
+  const [waWabaId, setWaWabaId] = useState('');
+  const [waToken, setWaToken] = useState('');
+  const [campTitle, setCampTitle] = useState('');
+  const [campTemplate, setCampTemplate] = useState('');
+  const [campOfferText, setCampOfferText] = useState('');
+  const [campAttachmentUrl, setCampAttachmentUrl] = useState('');
+  const [gmbPlaceIdInput, setGmbPlaceIdInput] = useState('');
 
   // Add Menu Item State
   const [newItemName, setNewItemName] = useState('');
@@ -159,6 +229,13 @@ export function OwnerAdminClient({
     staticQrDataUrl: '',
     allowCounterPay: true,
     allowUpiPay: true,
+    allowCashPay: true,
+    allowCreditCardPay: true,
+    planTier: 'premium' as PlanTier,
+    themePreset: 'editorial_fudizza' as ThemePreset,
+    customDomain: '',
+    gmbPlaceId: '',
+    crmCustomSchema: ['Birthday', 'Dietary Note'] as string[],
     newStaffPin: '',
   });
 
@@ -204,8 +281,18 @@ export function OwnerAdminClient({
           staticQrDataUrl: json.tenant.static_qr_data_url,
           allowCounterPay: json.tenant.allow_counter_pay,
           allowUpiPay: json.tenant.allow_upi_pay,
+          allowCashPay: json.tenant.allow_cash_pay,
+          allowCreditCardPay: json.tenant.allow_credit_card_pay,
+          planTier: json.tenant.plan_tier || 'premium',
+          themePreset: json.tenant.theme_preset || 'editorial_fudizza',
+          customDomain: json.tenant.custom_domain || '',
+          gmbPlaceId: json.tenant.gmb_place_id || '',
+          crmCustomSchema: Array.isArray(json.tenant.crm_custom_schema)
+            ? json.tenant.crm_custom_schema
+            : ['Birthday', 'Dietary Note'],
           newStaffPin: '',
         });
+        setGmbPlaceIdInput(json.tenant.gmb_place_id || '');
       }
       const tokensKey = json.tables.map((t) => `${t.id}:${t.table_token}`).join('|');
       if (tokensKey !== qrTokensKeyRef.current) {
@@ -257,9 +344,23 @@ export function OwnerAdminClient({
     };
   }, [authed, loadOverview]);
 
+  const loadCrm = useCallback(async () => {
+    const res = await fetch('/api/admin/crm', { cache: 'no-store' });
+    if (!res.ok) return;
+    const json = (await res.json()) as {
+      customers?: CrmCustomerRow[];
+      campaigns?: CrmCampaignRow[];
+    };
+    if (json.customers) setCrmCustomers(json.customers);
+    if (json.campaigns) setCrmCampaigns(json.campaigns);
+  }, []);
+
   const selectTab = (tab: typeof activeTab) => {
     if (tab === 'ledger' && activeTab !== 'ledger') {
       setLedgerVisit((v) => v + 1);
+    }
+    if (tab === 'crm' && data?.tenant.plan_tier === 'premium') {
+      void loadCrm();
     }
     setActiveTab(tab);
   };
@@ -273,16 +374,20 @@ export function OwnerAdminClient({
   const totalPaise = isFilterSynced ? (data?.summary.totalPaise ?? 0) : 0;
   const totalOrders = isFilterSynced ? (data?.summary.totalOrders ?? 0) : 0;
   const upiPaise = isFilterSynced ? (data?.summary.upiPaise ?? 0) : 0;
-  const counterPaise = isFilterSynced ? (data?.summary.counterPaise ?? 0) : 0;
+  const cashPaise = isFilterSynced ? (data?.summary.cashPaise ?? 0) : 0;
+  const cardPaise = isFilterSynced ? (data?.summary.cardPaise ?? 0) : 0;
   const upiPct = totalPaise > 0 ? Math.round((upiPaise / totalPaise) * 100) : 0;
-  const counterPct = totalPaise > 0 ? 100 - upiPct : 0;
+  const cashPct = totalPaise > 0 ? Math.round((cashPaise / totalPaise) * 100) : 0;
+  const cardPct = totalPaise > 0 ? Math.max(0, 100 - upiPct - cashPct) : 0;
 
   const animatedTotalText = formatAnimatedRupees(totalPaise, ledgerProgress);
   const animatedOrders = interpolateWholeCount(totalOrders, ledgerProgress);
   const animatedUpiPct = interpolateWholeCount(upiPct, ledgerProgress);
-  const animatedCounterPct = interpolateWholeCount(counterPct, ledgerProgress);
+  const animatedCashPct = interpolateWholeCount(cashPct, ledgerProgress);
+  const animatedCardPct = interpolateWholeCount(cardPct, ledgerProgress);
   const animatedUpiText = formatAnimatedRupees(upiPaise, ledgerProgress);
-  const animatedCounterText = formatAnimatedRupees(counterPaise, ledgerProgress);
+  const animatedCashText = formatAnimatedRupees(cashPaise, ledgerProgress);
+  const animatedCardText = formatAnimatedRupees(cardPaise, ledgerProgress);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -417,10 +522,125 @@ export function OwnerAdminClient({
     }
   }
 
+  async function completeTableSession(tableId: string, label: string) {
+    const res = await fetch(`/api/staff/tables/${tableId}/close`, { method: 'POST' });
+    if (res.ok) {
+      notify(`${label} marked Empty & session closed`);
+      await loadOverview(true);
+    }
+  }
+
+  async function updateLedgerOrder(
+    orderId: string,
+    patch: { paymentStatus?: OrderPaymentStatus; paymentMode?: OrderPaymentMode }
+  ) {
+    const res = await fetch(`/api/orders/${orderId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      notify('Order payment status updated');
+      await loadOverview(true);
+    }
+  }
+
+  async function saveCrmCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch('/api/admin/crm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: newCustomerName,
+        phone: newCustomerPhone,
+        customFields: newCustomerFieldVal,
+        consentCafeOffers: newCustomerConsent,
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      notify(json.error || 'Could not save customer');
+      return;
+    }
+    setNewCustomerName('');
+    setNewCustomerPhone('');
+    setNewCustomerFieldVal({});
+    notify('Saved customer in CRM');
+    await loadCrm();
+    await loadOverview(true);
+  }
+
+  async function connectWhatsAppMeta(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch('/api/admin/integrations/whatsapp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'connect_manual',
+        phoneNumberId: waPhoneId,
+        wabaId: waWabaId,
+        accessToken: waToken,
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      notify(json.error || 'Meta verification failed');
+      return;
+    }
+    setWaToken('');
+    notify(`Connected WhatsApp (${json.verifiedName || json.displayPhoneNumber})`);
+    await loadOverview(true);
+  }
+
+  async function sendWhatsAppCampaign(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch('/api/admin/integrations/whatsapp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'send_campaign',
+        title: campTitle,
+        templateName: campTemplate,
+        offerMessage: campOfferText,
+        attachmentUrl: campAttachmentUrl,
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      notify(json.error || 'Campaign failed');
+      return;
+    }
+    setCampTitle('');
+    setCampOfferText('');
+    notify(`Campaign sent to ${json.sentCount}/${json.eligibleCount} opted-in guests`);
+    await loadCrm();
+  }
+
+  async function connectGoogleGmb(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch('/api/admin/integrations/google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        placeId: gmbPlaceIdInput,
+        businessTitle: profileForm.name,
+        googleReviewsUrl: profileForm.googleReviewsUrl,
+        googleRating: profileForm.googleRating,
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      notify(json.error || 'Failed to save GMB details');
+      return;
+    }
+    notify('Google Business Profile review link verified & saved');
+    await loadOverview(false);
+  }
+
   async function saveProfileAndBilling(e: React.FormEvent) {
     e.preventDefault();
-    if (!profileForm.allowUpiPay && !profileForm.allowCounterPay) {
-      notify('At least one payment method (UPI QR or Pay at Counter) must stay enabled');
+    if (!profileForm.allowUpiPay && !profileForm.allowCashPay && !profileForm.allowCreditCardPay) {
+      notify('At least one payment mode (UPI QR, Cash, or Credit Card) must stay enabled');
       return;
     }
     const payload: Record<string, unknown> = { ...profileForm };
@@ -512,23 +732,43 @@ export function OwnerAdminClient({
     ['ledger', 'Revenue & Ledger'],
     ['menu', 'Menu & Availability'],
     ['qrs', 'Table QR Studio'],
+    ['crm', 'CRM & WhatsApp'],
     ['profile', 'Cafe Profile & Site'],
-    ['billing', 'UPI & Staff PINs'],
+    ['billing', 'Payments & Staff PIN'],
   ];
 
   const rangeOptions: Array<[TimeRange, string]> = [
     ['today', 'Today'],
-    ['7w', '7 Weeks'],
+    ['7d', '7 Days'],
     ['mtd', 'MTD'],
     ['qtd', 'QTD'],
     ['ytd', 'YTD'],
   ];
 
   const payOptions: Array<[PaymentFilter, string]> = [
-    ['all', 'All Payments'],
-    ['upi_qr', 'UPI Only'],
-    ['pay_at_counter', 'Counter Only'],
+    ['all', 'All'],
+    ['upi_qr', 'UPI QR'],
+    ['cash', 'Cash'],
+    ['credit_card', 'Credit Card'],
   ];
+
+  const isPremium = data?.tenant.plan_tier === 'premium';
+  const occupancyById = new Map((data?.tableOccupancy ?? []).map((row) => [row.id, row]));
+  const waIntegration = data?.integrations.find((i) => i.provider === 'meta_cloud_api');
+  const gmbIntegration = data?.integrations.find((i) => i.provider === 'google_business');
+  const standardLimitReached = data?.tenant.plan_tier === 'standard' && (data?.tables.length ?? 0) >= 6;
+
+  function togglePaymentMode(field: 'allowUpiPay' | 'allowCashPay' | 'allowCreditCardPay', next: boolean) {
+    const updated = { ...profileForm, [field]: next };
+    if (!updated.allowUpiPay && !updated.allowCashPay && !updated.allowCreditCardPay) {
+      notify('At least one payment mode (UPI QR, Cash, or Credit Card) must stay enabled');
+      return;
+    }
+    setProfileForm({
+      ...updated,
+      allowCounterPay: updated.allowCashPay || updated.allowCreditCardPay,
+    });
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF7F2] text-[#1C1917] md:flex">
@@ -687,7 +927,7 @@ export function OwnerAdminClient({
                     </a>
                   </div>
 
-                  {/* Animated Filling Split Bar (reveals strictly from left start 0% -> 100%) */}
+                  {/* Animated 3-Channel Filling Split Bar (reveals strictly from left start 0% -> 100%) */}
                   <div className="mt-5 h-3 w-full overflow-hidden rounded-full bg-[#E7E0D6]">
                     <div
                       className="flex h-full w-full"
@@ -696,17 +936,22 @@ export function OwnerAdminClient({
                       }}
                     >
                       <div style={{ width: `${upiPct}%` }} className="h-full bg-[#1C1917]" />
-                      <div style={{ width: `${counterPct}%` }} className="h-full bg-[#9A5B13]" />
+                      <div style={{ width: `${cashPct}%` }} className="h-full bg-[#9A5B13]" />
+                      <div style={{ width: `${cardPct}%` }} className="h-full bg-[#0F766E]" />
                     </div>
                   </div>
                   <div className="mt-2.5 flex flex-wrap justify-between gap-2 text-xs text-[#57534E]">
                     <span>
-                      <strong className="num text-[#1C1917]">{animatedUpiPct}%</strong> Direct UPI QR (
+                      <strong className="num text-[#1C1917]">{animatedUpiPct}%</strong> UPI QR (
                       <span className="num font-semibold">{animatedUpiText}</span>)
                     </span>
                     <span>
-                      <strong className="num text-[#9A5B13]">{animatedCounterPct}%</strong> Pay at Counter (
-                      <span className="num font-semibold">{animatedCounterText}</span>)
+                      <strong className="num text-[#9A5B13]">{animatedCashPct}%</strong> Cash (
+                      <span className="num font-semibold">{animatedCashText}</span>)
+                    </span>
+                    <span>
+                      <strong className="num text-[#0F766E]">{animatedCardPct}%</strong> Credit Card (
+                      <span className="num font-semibold">{animatedCardText}</span>)
                     </span>
                   </div>
                 </div>
@@ -733,6 +978,57 @@ export function OwnerAdminClient({
                 </div>
               </div>
 
+              {/* Live Table Occupancy Strip */}
+              <div className="rounded-[22px] border border-[#E7E0D6] bg-white p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-lg font-semibold">Live Table Occupancy</h2>
+                    <p className="text-xs text-[#57534E]">
+                      Guests mark a table occupied automatically when scanning its QR. Mark Empty when guests depart.
+                    </p>
+                  </div>
+                  <span className="num rounded-full bg-[#FAF7F2] px-3 py-1 text-xs font-bold text-[#1C1917]">
+                    {data.tableOccupancy.filter((t) => Boolean(t.session_id)).length} /{' '}
+                    {data.tableOccupancy.length} Occupied
+                  </span>
+                </div>
+                <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {data.tableOccupancy.map((tbl) => {
+                    const occupied = Boolean(tbl.session_id);
+                    return (
+                      <div
+                        key={tbl.id}
+                        className={`flex items-center justify-between gap-2 rounded-2xl border p-3 ${
+                          occupied ? 'border-[#F59E0B] bg-[#FFFBEB]' : 'border-[#E7E0D6] bg-[#FAF7F2]'
+                        }`}
+                      >
+                        <div>
+                          <div className="text-sm font-bold text-[#1C1917]">{tbl.table_label}</div>
+                          <div className="text-[11px] font-semibold text-[#57534E]">
+                            {occupied
+                              ? `Occupied • ${tbl.order_count} order${tbl.order_count === 1 ? '' : 's'} (${formatRupees(tbl.total_paise)})`
+                              : 'Empty — ready for QR scan'}
+                          </div>
+                        </div>
+                        {occupied ? (
+                          <button
+                            type="button"
+                            onClick={() => void completeTableSession(tbl.id, tbl.table_label)}
+                            className="min-h-[36px] shrink-0 rounded-full bg-[#1C1917] px-3 text-[11px] font-bold text-white hover:bg-[#9A5B13]"
+                          >
+                            Mark Empty
+                          </button>
+                        ) : (
+                          <span className="rounded-full bg-[#DCFCE7] px-2.5 py-1 text-[10px] font-bold text-[#166534]">
+                            Empty
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="rounded-[22px] border border-[#E7E0D6] bg-white p-5">
                 <h2 className="font-display text-lg font-semibold">Orders Ledger</h2>
                 <div className="mt-3 divide-y divide-[#F3EDE3]">
@@ -741,23 +1037,70 @@ export function OwnerAdminClient({
                       No orders found for this timeframe &amp; payment filter.
                     </p>
                   )}
-                  {data.recentOrders.map((ord) => (
-                    <div key={ord.id} className="flex flex-wrap items-center justify-between gap-2 py-3.5 text-sm">
-                      <div>
-                        <span className="num font-bold">Order #{ord.order_number}</span> &bull; {ord.table_label} &bull;{' '}
-                        <span className="text-xs font-semibold text-[#57534E]">
-                          {ord.payment_mode === 'upi_qr' ? 'UPI QR' : 'Counter'}
-                        </span>
-                        <div className="text-xs text-[#57534E]">
-                          {ord.items_json.map((i) => `${i.quantity}× ${i.name}`).join(', ')}
+                  {data.recentOrders.map((ord) => {
+                    const modeLabel =
+                      ord.payment_mode === 'upi_qr'
+                        ? 'UPI QR'
+                        : ord.payment_mode === 'cash'
+                        ? 'Cash'
+                        : ord.payment_mode === 'credit_card'
+                        ? `Card${ord.card_last4 ? ` ••${ord.card_last4}` : ''}`
+                        : 'Counter';
+                    const isPaid = ord.payment_status === 'verified_paid';
+                    return (
+                      <div key={ord.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5 text-sm">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="num font-bold">Order #{ord.order_number}</span>
+                            <span>&bull; {ord.table_label}</span>
+                            <span className="rounded-full bg-[#FAF7F2] px-2 py-0.5 text-[11px] font-semibold text-[#57534E]">
+                              {modeLabel}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                isPaid
+                                  ? 'bg-[#DCFCE7] text-[#166534]'
+                                  : ord.payment_status === 'card_failed'
+                                  ? 'bg-[#FEE2E2] text-[#991B1B]'
+                                  : 'bg-[#FEF3C7] text-[#92400E]'
+                              }`}
+                            >
+                              {ord.payment_status.replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-xs text-[#57534E]">
+                            {ord.items_json.map((i) => `${i.quantity}× ${i.name}`).join(', ')}
+                            {ord.guest_name ? ` • Guest: ${ord.guest_name}` : ''}
+                            {ord.guest_phone ? ` (${ord.guest_phone})` : ''}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-right">
+                          {!isPaid && (
+                            <button
+                              type="button"
+                              onClick={() => void updateLedgerOrder(ord.id, { paymentStatus: 'verified_paid' })}
+                              className="min-h-[34px] rounded-full border border-[#166534] px-3 text-[11px] font-bold text-[#166534] hover:bg-[#DCFCE7]"
+                            >
+                              Mark Paid
+                            </button>
+                          )}
+                          {ord.payment_mode === 'credit_card' && ord.payment_status === 'card_requested' && (
+                            <button
+                              type="button"
+                              onClick={() => void updateLedgerOrder(ord.id, { paymentStatus: 'card_processing' })}
+                              className="min-h-[34px] rounded-full border border-[#0F766E] px-3 text-[11px] font-bold text-[#0F766E] hover:bg-[#CCFBF1]"
+                            >
+                              Swiping
+                            </button>
+                          )}
+                          <div>
+                            <div className="num font-bold">{formatRupees(ord.subtotal_paise)}</div>
+                            <div className="text-xs font-semibold capitalize text-[#166534]">{ord.order_status}</div>
+                          </div>
                         </div>
                       </div>
-                      <div className="text-right">
-                        <div className="num font-bold">{formatRupees(ord.subtotal_paise)}</div>
-                        <div className="text-xs font-semibold capitalize text-[#166534]">{ord.order_status}</div>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </section>
@@ -965,17 +1308,34 @@ export function OwnerAdminClient({
           {/* TAB 3: TABLE QR STUDIO */}
           {activeTab === 'qrs' && data && (
             <section className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E7E0D6] bg-white px-4 py-3 text-xs">
+                <span className="font-semibold text-[#57534E]">
+                  Plan Table Capacity:{' '}
+                  <strong className="num text-[#1C1917]">
+                    {data.tables.length}
+                    {data.tenant.plan_tier === 'standard' ? ' / 6 tables (Standard Plan)' : ' tables (Unlimited Premium)'}
+                  </strong>
+                </span>
+                {standardLimitReached && (
+                  <span className="rounded-full bg-[#FEF3C7] px-3 py-1 font-bold text-[#92400E]">
+                    Standard limit reached — switch to Premium in Cafe Profile for unlimited tables
+                  </span>
+                )}
+              </div>
+
               <form onSubmit={addTable} className="flex flex-wrap gap-2 rounded-[22px] border border-[#E7E0D6] bg-white p-4">
                 <input
                   required
+                  disabled={standardLimitReached}
                   value={newTableLabel}
                   onChange={(e) => setNewTableLabel(e.target.value)}
                   placeholder="New table label (e.g. Table 06 or Terrace 01)"
-                  className="min-h-[44px] flex-1 rounded-xl border border-[#E7E0D6] px-3.5 text-base"
+                  className="min-h-[44px] flex-1 rounded-xl border border-[#E7E0D6] px-3.5 text-base disabled:bg-[#FAF7F2]"
                 />
                 <button
                   type="submit"
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[#1C1917] px-5 text-sm font-bold text-white hover:bg-[#9A5B13]"
+                  disabled={standardLimitReached}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[#1C1917] px-5 text-sm font-bold text-white hover:bg-[#9A5B13] disabled:opacity-50"
                 >
                   <Plus className="h-4 w-4" aria-hidden="true" />
                   Create Table QR
@@ -983,56 +1343,434 @@ export function OwnerAdminClient({
               </form>
 
               <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                {data.tables.map((t) => (
-                  <div
-                    key={t.id}
-                    className="rounded-[22px] border border-[#1C1917] bg-white p-5 text-center shadow-xs"
-                  >
-                    <div className="font-script text-xl text-[#9A5B13]">Table Ordering Pass</div>
-                    <div className="font-display mt-0.5 text-2xl font-semibold uppercase tracking-tight text-[#1C1917]">
-                      {data.tenant.name}
+                {data.tables.map((t) => {
+                  const occ = occupancyById.get(t.id);
+                  const isOccupied = Boolean(occ?.session_id);
+                  return (
+                    <div
+                      key={t.id}
+                      className="rounded-[22px] border border-[#1C1917] bg-white p-5 text-center shadow-xs"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-bold">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 ${
+                            isOccupied ? 'bg-[#FEF3C7] text-[#92400E]' : 'bg-[#DCFCE7] text-[#166534]'
+                          }`}
+                        >
+                          {isOccupied ? `Occupied (${occ?.order_count ?? 0})` : 'Empty'}
+                        </span>
+                        {isOccupied && (
+                          <button
+                            type="button"
+                            onClick={() => void completeTableSession(t.id, t.table_label)}
+                            className="text-[11px] font-bold text-[#9A5B13] hover:underline"
+                          >
+                            Mark Empty
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="font-script mt-1 text-xl text-[#9A5B13]">Table Ordering Pass</div>
+                      <div className="font-display mt-0.5 text-2xl font-semibold uppercase tracking-tight text-[#1C1917]">
+                        {data.tenant.name}
+                      </div>
+                      <span className="num mt-2 inline-block rounded-full bg-[#1C1917] px-4 py-1 text-xs font-semibold text-[#FAF7F2]">
+                        {t.table_label}
+                      </span>
+
+                      {qrPreviews[t.id] && (
+                        <img
+                          src={qrPreviews[t.id]}
+                          alt={`QR code for ${t.table_label}`}
+                          className="mx-auto my-3.5 h-36 w-36 rounded-xl border border-[#E7E0D6] p-1.5"
+                        />
+                      )}
+                      <div className="mb-3 text-xs text-[#57534E]">Scan &bull; Order &bull; UPI, Cash or Card</div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <Link
+                          href={`/m/${t.table_token}`}
+                          target="_blank"
+                          className="inline-flex min-h-[42px] flex-1 items-center justify-center rounded-full border border-[#E7E0D6] px-3 text-xs font-semibold hover:bg-[#FAF7F2]"
+                        >
+                          Open
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => void rotateTableQr(t)}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-full border border-[#E7E0D6] px-3 text-xs font-semibold hover:bg-[#FAF7F2]"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          Rotate
+                        </button>
+                        <Link
+                          href={`/admin/print/${t.id}`}
+                          target="_blank"
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-full bg-[#1C1917] px-3.5 text-xs font-semibold text-white hover:bg-[#9A5B13]"
+                        >
+                          <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                          Print
+                        </Link>
+                      </div>
                     </div>
-                    <span className="num mt-2 inline-block rounded-full bg-[#1C1917] px-4 py-1 text-xs font-semibold text-[#FAF7F2]">
-                      {t.table_label}
-                    </span>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
-                    {qrPreviews[t.id] && (
-                      <img
-                        src={qrPreviews[t.id]}
-                        alt={`QR code for ${t.table_label}`}
-                        className="mx-auto my-3.5 h-36 w-36 rounded-xl border border-[#E7E0D6] p-1.5"
-                      />
-                    )}
-                    <div className="mb-3 text-xs text-[#57534E]">Scan &bull; Order &bull; Pay UPI or Counter</div>
-
-                    <div className="flex flex-wrap gap-2">
-                      <Link
-                        href={`/m/${t.table_token}`}
-                        target="_blank"
-                        className="inline-flex min-h-[42px] flex-1 items-center justify-center rounded-full border border-[#E7E0D6] px-3 text-xs font-semibold hover:bg-[#FAF7F2]"
-                      >
-                        Open
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() => void rotateTableQr(t)}
-                        className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-full border border-[#E7E0D6] px-3 text-xs font-semibold hover:bg-[#FAF7F2]"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                        Rotate
-                      </button>
-                      <Link
-                        href={`/admin/print/${t.id}`}
-                        target="_blank"
-                        className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-full bg-[#1C1917] px-3.5 text-xs font-semibold text-white hover:bg-[#9A5B13]"
-                      >
-                        <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                        Print
-                      </Link>
+          {/* TAB 4: CRM, WHATSAPP & GOOGLE BUSINESS PROFILE */}
+          {activeTab === 'crm' && data && (
+            <section className="space-y-5">
+              {!isPremium ? (
+                <div className="rounded-[22px] border border-[#F59E0B] bg-[#FFFBEB] p-6">
+                  <div className="flex items-center gap-2 text-sm font-bold text-[#92400E]">
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                    Premium Feature Locked
+                  </div>
+                  <h2 className="font-display mt-1 text-xl font-semibold text-[#1C1917]">
+                    Guest CRM, Meta WhatsApp Cloud API &amp; Google Reviews Connector
+                  </h2>
+                  <p className="mt-2 text-sm text-[#57534E]">
+                    Standard plan includes up to 6 table QRs, your cafe subdomain ({data.tenant.slug}.theabdtech.com),
+                    and the signature Editorial Atelier menu theme. Switch to Premium in Cafe Profile &amp; Site to
+                    unlock custom domains, all 4 menu themes, WhatsApp broadcasts, customizable guest CRM, and GMB reviews.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => selectTab('profile')}
+                    className="mt-4 min-h-[42px] rounded-full bg-[#1C1917] px-5 text-xs font-bold text-white hover:bg-[#9A5B13]"
+                  >
+                    Manage Plan Tier in Profile &rarr;
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* CRM Metrics */}
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="rounded-[22px] border border-[#E7E0D6] bg-white p-5">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[#57534E]">
+                        <Users className="h-4 w-4 text-[#9A5B13]" aria-hidden="true" />
+                        Total Guest Profiles
+                      </div>
+                      <div className="num mt-1 text-3xl font-bold">{data.crmStats.totalCustomers}</div>
+                    </div>
+                    <div className="rounded-[22px] border border-[#E7E0D6] bg-white p-5">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[#57534E]">
+                        <MessageSquare className="h-4 w-4 text-[#166534]" aria-hidden="true" />
+                        Active Cafe WhatsApp Opt-Ins
+                      </div>
+                      <div className="num mt-1 text-3xl font-bold text-[#166534]">
+                        {data.crmStats.optedInCafe}
+                      </div>
                     </div>
                   </div>
-                ))}
-              </div>
+
+                  {/* Meta WhatsApp & Google Business Profile Row */}
+                  <div className="grid gap-5 lg:grid-cols-2">
+                    {/* Meta WhatsApp Cloud API Connector */}
+                    <form onSubmit={connectWhatsAppMeta} className="space-y-3 rounded-[22px] border border-[#E7E0D6] bg-white p-5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="font-display text-lg font-semibold">Meta WhatsApp Cloud API</h2>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            waIntegration?.is_active
+                              ? 'bg-[#DCFCE7] text-[#166534]'
+                              : 'bg-[#FAF7F2] text-[#57534E]'
+                          }`}
+                        >
+                          {waIntegration?.is_active
+                            ? `Connected (${waIntegration.external_label || 'Meta'})`
+                            : 'Not Connected'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#57534E]">
+                        Tokens are verified live with Meta Graph API and encrypted at rest with AES-256-GCM.
+                      </p>
+                      <input
+                        required
+                        value={waPhoneId}
+                        onChange={(e) => setWaPhoneId(e.target.value)}
+                        placeholder="Phone Number ID (from Meta Developers)"
+                        className="min-h-[42px] w-full rounded-xl border border-[#E7E0D6] px-3 text-sm"
+                      />
+                      <input
+                        required
+                        value={waWabaId}
+                        onChange={(e) => setWaWabaId(e.target.value)}
+                        placeholder="WhatsApp Business Account (WABA) ID"
+                        className="min-h-[42px] w-full rounded-xl border border-[#E7E0D6] px-3 text-sm"
+                      />
+                      <input
+                        required
+                        type="password"
+                        value={waToken}
+                        onChange={(e) => setWaToken(e.target.value)}
+                        placeholder="Permanent System User Access Token"
+                        className="min-h-[42px] w-full rounded-xl border border-[#E7E0D6] px-3 text-sm"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-[42px] rounded-full bg-[#1C1917] px-5 text-xs font-bold text-white hover:bg-[#9A5B13]"
+                      >
+                        Verify &amp; Save Meta Credentials
+                      </button>
+                    </form>
+
+                    {/* Google Business Profile / GMB Connector */}
+                    <form onSubmit={connectGoogleGmb} className="space-y-3 rounded-[22px] border border-[#E7E0D6] bg-white p-5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="font-display text-lg font-semibold">Google Business Profile Reviews</h2>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                            gmbIntegration?.is_active
+                              ? 'bg-[#DCFCE7] text-[#166534]'
+                              : 'bg-[#FAF7F2] text-[#57534E]'
+                          }`}
+                        >
+                          {gmbIntegration?.is_active ? 'Linked' : 'Configure Link'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#57534E]">
+                        Automatically shows a 1-tap Google Review prompt to guests on their live Table Order tracker after payment.
+                      </p>
+                      <input
+                        value={gmbPlaceIdInput}
+                        onChange={(e) => setGmbPlaceIdInput(e.target.value)}
+                        placeholder="Google Place ID (e.g. ChIJ...) for direct writereview link"
+                        className="min-h-[42px] w-full rounded-xl border border-[#E7E0D6] px-3 text-sm"
+                      />
+                      <input
+                        value={profileForm.googleReviewsUrl}
+                        onChange={(e) => setProfileForm({ ...profileForm, googleReviewsUrl: e.target.value })}
+                        placeholder="Or paste full Google Reviews URL"
+                        className="min-h-[42px] w-full rounded-xl border border-[#E7E0D6] px-3 text-sm"
+                      />
+                      <input
+                        value={profileForm.googleRating}
+                        onChange={(e) => setProfileForm({ ...profileForm, googleRating: e.target.value })}
+                        placeholder="Displayed Google Rating (e.g. 4.8)"
+                        className="num min-h-[42px] w-full rounded-xl border border-[#E7E0D6] px-3 text-sm"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-[42px] rounded-full bg-[#1C1917] px-5 text-xs font-bold text-white hover:bg-[#9A5B13]"
+                      >
+                        Save GMB Review Link
+                      </button>
+                    </form>
+                  </div>
+
+                  {/* Send WhatsApp Offer Broadcast */}
+                  <form onSubmit={sendWhatsAppCampaign} className="space-y-3 rounded-[22px] border border-[#E7E0D6] bg-white p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-display text-lg font-semibold">Send WhatsApp Offer Campaign</h2>
+                      <span className="text-xs font-semibold text-[#166534]">
+                        Strictly sent only to {data.crmStats.optedInCafe} explicitly opted-in guests
+                      </span>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <input
+                        required
+                        value={campTitle}
+                        onChange={(e) => setCampTitle(e.target.value)}
+                        placeholder="Campaign Title (e.g. Weekend Tasting)"
+                        className="min-h-[42px] rounded-xl border border-[#E7E0D6] px-3 text-sm"
+                      />
+                      <input
+                        value={campTemplate}
+                        onChange={(e) => setCampTemplate(e.target.value)}
+                        placeholder="Approved Meta Template Name (optional)"
+                        className="min-h-[42px] rounded-xl border border-[#E7E0D6] px-3 text-sm"
+                      />
+                      <input
+                        value={campAttachmentUrl}
+                        onChange={(e) => setCampAttachmentUrl(e.target.value)}
+                        placeholder="Poster / Voucher PDF URL (optional)"
+                        className="min-h-[42px] rounded-xl border border-[#E7E0D6] px-3 text-sm"
+                      />
+                    </div>
+                    <textarea
+                      required
+                      rows={2}
+                      value={campOfferText}
+                      onChange={(e) => setCampOfferText(e.target.value)}
+                      placeholder="Write your personalized offer message..."
+                      className="w-full rounded-xl border border-[#E7E0D6] p-3 text-sm"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-[#166534] px-5 text-xs font-bold text-white hover:bg-[#15803D]"
+                    >
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      Broadcast to Opted-In Guests
+                    </button>
+
+                    {crmCampaigns.length > 0 && (
+                      <div className="mt-3 divide-y divide-[#F3EDE3] border-t border-[#F3EDE3] pt-2 text-xs">
+                        {crmCampaigns.slice(0, 5).map((c) => (
+                          <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                            <div>
+                              <strong className="text-[#1C1917]">{c.title}</strong> &bull; {c.offer_message}
+                            </div>
+                            <span className="num font-semibold text-[#57534E]">
+                              {c.sent_count} sent{c.failed_count > 0 ? ` (${c.failed_count} failed)` : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </form>
+
+                  {/* Customizable Guest CRM */}
+                  <div className="space-y-4 rounded-[22px] border border-[#E7E0D6] bg-white p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-display text-lg font-semibold">Customizable Guest CRM</h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          value={newCustomFieldName}
+                          onChange={(e) => setNewCustomFieldName(e.target.value)}
+                          placeholder="Add custom field (e.g. Favorite Roast)"
+                          className="min-h-[38px] rounded-xl border border-[#E7E0D6] px-3 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const trimmed = newCustomFieldName.trim();
+                            if (!trimmed || profileForm.crmCustomSchema.includes(trimmed)) return;
+                            const nextSchema = [...profileForm.crmCustomSchema, trimmed];
+                            setProfileForm((p) => ({ ...p, crmCustomSchema: nextSchema }));
+                            setNewCustomFieldName('');
+                            await fetch('/api/admin/profile', {
+                              method: 'PATCH',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ crmCustomSchema: nextSchema }),
+                            });
+                            notify(`Added custom CRM field: ${trimmed}`);
+                          }}
+                          className="min-h-[38px] rounded-full border border-[#1C1917] px-3 text-xs font-bold hover:bg-[#FAF7F2]"
+                        >
+                          + Add Field
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {profileForm.crmCustomSchema.map((field) => (
+                        <span
+                          key={field}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[#FAF7F2] px-3 py-1 text-xs font-semibold"
+                        >
+                          {field}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextSchema = profileForm.crmCustomSchema.filter((f) => f !== field);
+                              setProfileForm((p) => ({ ...p, crmCustomSchema: nextSchema }));
+                              await fetch('/api/admin/profile', {
+                                method: 'PATCH',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ crmCustomSchema: nextSchema }),
+                              });
+                            }}
+                            className="text-[#991B1B] hover:underline"
+                            aria-label={`Remove ${field}`}
+                          >
+                            &times;
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+
+                    <form onSubmit={saveCrmCustomer} className="grid gap-3 rounded-2xl border border-[#E7E0D6] bg-[#FAF7F2] p-4 sm:grid-cols-2 lg:grid-cols-3">
+                      <input
+                        required
+                        value={newCustomerName}
+                        onChange={(e) => setNewCustomerName(e.target.value)}
+                        placeholder="Guest Name"
+                        className="min-h-[42px] rounded-xl border border-[#E7E0D6] bg-white px-3 text-sm"
+                      />
+                      <input
+                        required
+                        value={newCustomerPhone}
+                        onChange={(e) => setNewCustomerPhone(e.target.value)}
+                        placeholder="Phone / WhatsApp (+91...)"
+                        className="min-h-[42px] rounded-xl border border-[#E7E0D6] bg-white px-3 text-sm"
+                      />
+                      {profileForm.crmCustomSchema.map((field) => (
+                        <input
+                          key={field}
+                          value={newCustomerFieldVal[field] ?? ''}
+                          onChange={(e) =>
+                            setNewCustomerFieldVal((prev) => ({ ...prev, [field]: e.target.value }))
+                          }
+                          placeholder={field}
+                          className="min-h-[42px] rounded-xl border border-[#E7E0D6] bg-white px-3 text-sm"
+                        />
+                      ))}
+                      <label className="inline-flex min-h-[42px] items-center gap-2 text-xs font-semibold sm:col-span-2">
+                        <input
+                          type="checkbox"
+                          checked={newCustomerConsent}
+                          onChange={(e) => setNewCustomerConsent(e.target.checked)}
+                          className="h-4 w-4"
+                        />
+                        Guest explicitly opted into Cafe WhatsApp offers
+                      </label>
+                      <button
+                        type="submit"
+                        className="min-h-[42px] rounded-full bg-[#1C1917] px-4 text-xs font-bold text-white hover:bg-[#9A5B13]"
+                      >
+                        Save Guest Profile
+                      </button>
+                    </form>
+
+                    <div className="divide-y divide-[#F3EDE3]">
+                      {crmCustomers.length === 0 && (
+                        <p className="py-6 text-center text-xs text-[#57534E]">
+                          No guests saved yet. Guests who enter their phone during Table Order checkout appear here automatically.
+                        </p>
+                      )}
+                      {crmCustomers.map((cust) => (
+                        <div key={cust.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
+                          <div>
+                            <div className="text-sm font-bold text-[#1C1917]">
+                              {cust.name || 'Unnamed Guest'}{' '}
+                              <span className="num font-semibold text-[#57534E]">({cust.phone})</span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-1.5">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  cust.consent_cafe_offers && !cust.consent_withdrawn_at
+                                    ? 'bg-[#DCFCE7] text-[#166534]'
+                                    : 'bg-[#F3EDE3] text-[#57534E]'
+                                }`}
+                              >
+                                {cust.consent_cafe_offers && !cust.consent_withdrawn_at
+                                  ? 'WhatsApp Opted-In'
+                                  : cust.consent_withdrawn_at
+                                  ? 'Consent Withdrawn'
+                                  : 'No Promo Consent'}
+                              </span>
+                              {Object.entries(cust.custom_fields || {})
+                                .filter(([, val]) => String(val).trim().length > 0)
+                                .map(([k, val]) => (
+                                  <span key={k} className="rounded-full border border-[#E7E0D6] px-2 py-0.5 text-[10px]">
+                                    {k}: <strong>{val}</strong>
+                                  </span>
+                                ))}
+                            </div>
+                          </div>
+                          <div className="num text-right font-semibold text-[#57534E]">
+                            <div className="text-sm font-bold text-[#1C1917]">{formatRupees(cust.total_spend_paise)}</div>
+                            <div>{cust.visit_count} visits</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
             </section>
           )}
 
@@ -1197,6 +1935,93 @@ export function OwnerAdminClient({
                 </div>
               </div>
 
+              {/* Subscription Plan, Domain & Menu Theme Preset */}
+              <div className="space-y-4 rounded-2xl border border-[#E7E0D6] bg-[#FAF7F2] p-4">
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  <label className="text-xs font-semibold text-[#57534E]">
+                    Plan Tier
+                    <select
+                      value={profileForm.planTier}
+                      onChange={(e) => {
+                        const nextTier = e.target.value as PlanTier;
+                        setProfileForm((p) => ({
+                          ...p,
+                          planTier: nextTier,
+                          themePreset: nextTier === 'standard' ? 'editorial_fudizza' : p.themePreset,
+                        }));
+                      }}
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-[#E7E0D6] bg-white px-3 text-sm font-semibold text-[#1C1917]"
+                    >
+                      <option value="standard">Standard (Max 6 Tables, Fixed Theme, Subdomain)</option>
+                      <option value="premium">Premium (Unlimited Tables, 4 Themes, Custom Domain, CRM/WhatsApp)</option>
+                    </select>
+                  </label>
+
+                  {profileForm.planTier === 'premium' ? (
+                    <label className="text-xs font-semibold text-[#57534E]">
+                      Custom Domain (Premium)
+                      <input
+                        value={profileForm.customDomain}
+                        onChange={(e) => setProfileForm({ ...profileForm, customDomain: e.target.value })}
+                        placeholder="e.g. order.themykonoscafe.com"
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-[#E7E0D6] bg-white px-3 text-sm text-[#1C1917]"
+                      />
+                    </label>
+                  ) : (
+                    <div className="text-xs font-semibold text-[#57534E]">
+                      Hosted Subdomain (Standard)
+                      <div className="mt-1 flex min-h-[44px] items-center rounded-xl border border-[#E7E0D6] bg-white px-3 text-sm font-bold text-[#1C1917]">
+                        {data.tenant.slug}.theabdtech.com
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="mb-2 flex items-center justify-between text-xs font-semibold text-[#57534E]">
+                    <span>Customer Menu Theme Preset</span>
+                    {profileForm.planTier === 'standard' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#9A5B13]">
+                        <Lock className="h-3 w-3" aria-hidden="true" />
+                        Standard uses Editorial Atelier
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    {(
+                      [
+                        ['editorial_fudizza', 'Editorial Atelier', 'Warm cream canvas & crisp Fudizza strip'],
+                        ['letterpress', 'Letterpress Broadsheet', 'Sun-parchment gazette & dish inspector'],
+                        ['sensory_split', 'Split Sensory Salon', 'Split photo stage & live preview'],
+                        ['tasting_slip', 'Tactile Tasting Cards', 'Modular gallery & Daylight/Evening mode'],
+                      ] as Array<[ThemePreset, string, string]>
+                    ).map(([presetId, title, desc]) => {
+                      const active = profileForm.themePreset === presetId;
+                      const locked = profileForm.planTier === 'standard' && presetId !== 'editorial_fudizza';
+                      return (
+                        <button
+                          key={presetId}
+                          type="button"
+                          disabled={locked}
+                          onClick={() => setProfileForm((p) => ({ ...p, themePreset: presetId }))}
+                          className={`rounded-2xl border p-3 text-left transition ${
+                            active
+                              ? 'border-[#1C1917] bg-white ring-2 ring-[#9A5B13]'
+                              : 'border-[#E7E0D6] bg-white/70 hover:bg-white'
+                          } disabled:cursor-not-allowed disabled:opacity-45`}
+                        >
+                          <div className="flex items-center justify-between text-xs font-bold text-[#1C1917]">
+                            <span>{title}</span>
+                            {active && <CheckCircle2 className="h-3.5 w-3.5 text-[#166534]" aria-hidden="true" />}
+                          </div>
+                          <p className="mt-1 text-[11px] text-[#57534E]">{desc}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
               <button type="submit" className="min-h-[46px] rounded-full bg-[#1C1917] px-6 text-sm font-bold text-white hover:bg-[#9A5B13]">
                 Save Cafe Profile
               </button>
@@ -1281,40 +2106,30 @@ export function OwnerAdminClient({
               </div>
 
               {/* Payment Options (At least 1 required) */}
-              <div className="space-y-2">
-                <div className="flex flex-wrap gap-5">
-                  <label className="inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold">
-                    <input
-                      type="checkbox"
-                      checked={profileForm.allowUpiPay}
-                      onChange={(e) => {
-                        if (!e.target.checked && !profileForm.allowCounterPay) {
-                          notify('At least one payment option must remain enabled');
-                          return;
-                        }
-                        setProfileForm({ ...profileForm, allowUpiPay: e.target.checked });
-                      }}
-                      className="h-5 w-5"
-                    />
-                    Enable Cafe UPI QR Payment
-                  </label>
-                  <label className="inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold">
-                    <input
-                      type="checkbox"
-                      checked={profileForm.allowCounterPay}
-                      onChange={(e) => {
-                        if (!e.target.checked && !profileForm.allowUpiPay) {
-                          notify('At least one payment option must remain enabled');
-                          return;
-                        }
-                        setProfileForm({ ...profileForm, allowCounterPay: e.target.checked });
-                      }}
-                      className="h-5 w-5"
-                    />
-                    Enable Pay at Counter
-                  </label>
+              <div className="space-y-2 rounded-2xl border border-[#E7E0D6] bg-[#FAF7F2] p-4">
+                <div className="text-xs font-bold uppercase tracking-wide text-[#57534E]">
+                  Enabled Guest Checkout Modes
                 </div>
-                {!profileForm.allowUpiPay && !profileForm.allowCounterPay && (
+                <div className="flex flex-wrap gap-5">
+                  {(
+                    [
+                      { key: 'allowUpiPay', label: 'Enable Cafe UPI QR Payment' },
+                      { key: 'allowCashPay', label: 'Enable Cash at Table / Counter' },
+                      { key: 'allowCreditCardPay', label: 'Enable Credit Card (Staff Card Machine)' },
+                    ] as const
+                  ).map(({ key, label }) => (
+                    <label key={key} className="inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={profileForm[key]}
+                        onChange={(e) => togglePaymentMode(key, e.target.checked)}
+                        className="h-5 w-5"
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+                {!profileForm.allowUpiPay && !profileForm.allowCashPay && !profileForm.allowCreditCardPay && (
                   <p className="text-xs font-bold text-[#991B1B]">
                     At least one payment method must be enabled.
                   </p>

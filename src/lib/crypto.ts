@@ -63,3 +63,34 @@ export function createSignedToken(payload: Record<string, unknown>, ttlMs: numbe
   const sig = signPayload(payloadB64);
   return `${payloadB64}.${sig}`;
 }
+
+function getEncryptionKey(): Buffer {
+  return crypto.createHash('sha256').update(getSessionSecret()).digest();
+}
+
+export function encryptSecret(plaintext: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+export function decryptSecret(payload: string): string {
+  const parts = payload.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Invalid encrypted payload format');
+  }
+  const [ivB64, tagB64, dataB64] = parts;
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    getEncryptionKey(),
+    Buffer.from(ivB64, 'base64url')
+  );
+  decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(dataB64, 'base64url')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
+}

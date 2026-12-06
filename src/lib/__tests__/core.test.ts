@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeOrderTotal, buildUpiUri, formatRupees } from '../pricing';
-import { hashSecret, verifySecret, createSignedToken, verifySignedToken } from '../crypto';
+import {
+  hashSecret,
+  verifySecret,
+  createSignedToken,
+  verifySignedToken,
+  encryptSecret,
+  decryptSecret,
+} from '../crypto';
 
 process.env.SESSION_SECRET = 'test_secret_key_for_unit_tests_only_1234';
 
@@ -63,4 +70,11 @@ test('buildUpiUri formats exact INR amount and order reference', () => {
   assert.ok(uri.includes('am=340.00'));
   assert.ok(uri.includes('tr=ORD-101'));
   assert.equal(formatRupees(34000), '₹340');
+});
+
+test('encryptSecret & decryptSecret round-trip Meta tokens safely via AES-256-GCM', () => {
+  const raw = 'EAAG_test_whatsapp_token_123456';
+  const encrypted = encryptSecret(raw);
+  assert.notEqual(encrypted, raw);
+  assert.equal(decryptSecret(encrypted), raw);
 });

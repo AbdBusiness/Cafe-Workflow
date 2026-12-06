@@ -1,5 +1,8 @@
 import { query } from './db';
 
+export type PlanTier = 'standard' | 'premium';
+export type ThemePreset = 'editorial_fudizza' | 'letterpress' | 'sensory_split' | 'tasting_slip';
+
 export interface TenantProfile {
   id: string;
   slug: string;
@@ -18,7 +21,23 @@ export interface TenantProfile {
   static_qr_data_url: string;
   allow_counter_pay: boolean;
   allow_upi_pay: boolean;
+  allow_cash_pay: boolean;
+  allow_credit_card_pay: boolean;
+  plan_tier: PlanTier;
+  theme_preset: ThemePreset;
+  custom_domain: string;
+  gmb_place_id: string;
+  crm_custom_schema: string[];
 }
+
+export const TENANT_SELECT_COLUMNS = `
+  id, slug, name, tagline, address, hours, google_maps_url,
+  google_reviews_url, google_rating, external_website_url,
+  logo_url, cover_url, upi_vpa, upi_merchant_name,
+  static_qr_data_url, allow_counter_pay, allow_upi_pay,
+  allow_cash_pay, allow_credit_card_pay, plan_tier, theme_preset,
+  custom_domain, gmb_place_id, crm_custom_schema
+`;
 
 export interface MenuItemRow {
   id: string;
@@ -43,10 +62,7 @@ export interface TableRow {
 
 export async function getPrimaryTenant(): Promise<TenantProfile | null> {
   const rows = await query<TenantProfile>(
-    `SELECT id, slug, name, tagline, address, hours, google_maps_url,
-            google_reviews_url, google_rating, external_website_url,
-            logo_url, cover_url, upi_vpa, upi_merchant_name,
-            static_qr_data_url, allow_counter_pay, allow_upi_pay
+    `SELECT ${TENANT_SELECT_COLUMNS}
      FROM tenants
      ORDER BY created_at ASC
      LIMIT 1`
@@ -68,7 +84,7 @@ export async function resolveTableByToken(token: string): Promise<{
   table: TableRow;
   tenant: TenantProfile;
 } | null> {
-  const rows = await query<TableRow & { t_id: string }>(
+  const rows = await query<TableRow>(
     `SELECT id, tenant_id, table_label, table_token, is_active
      FROM cafe_tables
      WHERE table_token = $1 AND is_active = TRUE
@@ -77,10 +93,7 @@ export async function resolveTableByToken(token: string): Promise<{
   );
   if (!rows[0]) return null;
   const tenants = await query<TenantProfile>(
-    `SELECT id, slug, name, tagline, address, hours, google_maps_url,
-            google_reviews_url, google_rating, external_website_url,
-            logo_url, cover_url, upi_vpa, upi_merchant_name,
-            static_qr_data_url, allow_counter_pay, allow_upi_pay
+    `SELECT ${TENANT_SELECT_COLUMNS}
      FROM tenants
      WHERE id = $1`,
     [rows[0].tenant_id]
