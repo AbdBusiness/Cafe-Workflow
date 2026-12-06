@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cafe_workflow_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cafeflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cafeflow_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-cafe_workflow}
+    ports:
+      # Bound strictly to localhost (never exposed to public network)
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - cafe_workflow_pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cafeflow} -d ${POSTGRES_DB:-cafe_workflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  cafe_workflow_pgdata:

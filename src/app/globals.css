@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #FAF7F2;
+  --surface: #FFFFFF;
+  --surface-soft: #F3EDE3;
+  --ink: #1C1917;
+  --muted: #57534E;
+  --gold: #9A5B13;
+  --gold-soft: #F7EFE2;
+  --border: #E7E0D6;
+
+  --kds-bg: #141210;
+  --kds-surface: #1E1B18;
+  --kds-elevated: #27231F;
+  --kds-border: #332E29;
+  --kds-ink: #F5F2ED;
+  --kds-muted: #A8A096;
+}
+
+.font-display {
+  font-family: var(--font-display), system-ui, sans-serif;
+  letter-spacing: -0.01em;
+}
+
+.font-script {
+  font-family: var(--font-script), Georgia, cursive;
+  font-weight: 400;
+  line-height: 1.15;
+}
+
+.num {
+  font-family: var(--font-sans), system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+button, a {
+  cursor: pointer;
+}
+
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 3px solid #9A5B13;
+  outline-offset: 2px;
+}
+
+.dark-surface button:focus-visible,
+.dark-surface a:focus-visible,
+.dark-surface input:focus-visible {
+  outline: 3px solid #FDE68A;
+  outline-offset: 2px;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
